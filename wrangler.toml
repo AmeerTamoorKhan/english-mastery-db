@@ -1,0 +1,19 @@
+name = "english-mastery"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "english-mastery-db"
+database_id = "ca21e888-c1eb-45f8-a6ba-ed3df3b66e8e"
+migrations_dir = "migrations"
+
+# Optional plain-text vars (secrets are set with `npx wrangler secret put`):
+# TEACHER_CODE  -> secret code that turns a sign-up into a teacher account (required for teachers)
+# CLASS_CODE    -> if set, students must type this code to sign up
