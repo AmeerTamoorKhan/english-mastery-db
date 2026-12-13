@@ -361,3 +361,5 @@ a.concept-row:hover { background: #f6f8ff; border-radius: 10px; }
   .match { gap: .5rem; } .bubble { max-width: 96%; }
   .flash { height: 240px; }
 }
+
+.teacher-box { background: #f2f6ff; border-radius: var(--r-sm); padding: .8rem 1rem .2rem; margin-bottom: .8rem; }

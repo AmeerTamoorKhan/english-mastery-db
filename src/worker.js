@@ -166,7 +166,8 @@ async function signup(request, env, url) {
   let role = 'student';
   const teacherCode = str(b.teacherCode, 200);
   if (teacherCode) {
-    if (!env.TEACHER_CODE || !safeEqual(teacherCode, env.TEACHER_CODE)) throw new HttpError(403, 'Teacher code is not correct.');
+    if (!env.TEACHER_CODE) throw new HttpError(403, 'Teacher sign-up is not set up yet: add a TEACHER_CODE secret to the Worker in Cloudflare (Settings → Variables and Secrets).');
+    if (!safeEqual(teacherCode, env.TEACHER_CODE)) throw new HttpError(403, 'Teacher code is not correct.');
     role = 'teacher';
   } else if (env.CLASS_CODE) {
     const classCode = str(b.classCode, 200);

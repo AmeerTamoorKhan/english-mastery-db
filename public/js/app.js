@@ -70,7 +70,7 @@ function activity(root, title, questions, activityKey, opts = {}) {
 }
 
 // ---------- auth ----------
-function authView(mode) {
+function authView(mode, asTeacher = false) {
   const isSignup = mode === 'signup';
   const err = h('div', { class: 'form-error', role: 'alert' });
   const f = {
@@ -80,7 +80,7 @@ function authView(mode) {
     classCode: h('input', { class: 'input', name: 'classCode', placeholder: 'From your teacher' }),
     teacherCode: h('input', { class: 'input', name: 'teacherCode', type: 'password', placeholder: 'Only for teachers' }),
   };
-  const teacherBox = h('div', { class: 'hide' }, h('label', {}, 'Teacher code', f.teacherCode));
+  const teacherBox = h('div', { class: asTeacher ? 'teacher-box' : 'hide' }, h('label', {}, '👩‍🏫 Teacher code', f.teacherCode), h('p', { class: 'muted small' }, 'This is the TEACHER_CODE secret you set in Cloudflare.'));
   const btn = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, isSignup ? 'Create my account 🚀' : 'Log in ➜');
   const form = h('form', { class: 'auth-form', onsubmit: async (e) => {
     e.preventDefault(); err.textContent = ''; btn.disabled = true;
@@ -100,13 +100,14 @@ function authView(mode) {
     isSignup ? teacherBox : null,
     err, btn,
     h('p', { class: 'center' }, isSignup ? h('span', {}, 'Already have an account? ', h('a', { href: '#/login' }, 'Log in')) : h('span', {}, 'New here? ', h('a', { href: '#/signup' }, 'Create an account'))),
-    isSignup && store.config.teacherSignupEnabled ? h('p', { class: 'center small' }, h('a', { href: 'javascript:void 0', onclick: (e) => { teacherBox.classList.toggle('hide'); e.target.remove(); } }, 'I am a teacher')) : null);
+    isSignup && !asTeacher ? h('p', { class: 'center' }, h('a', { href: 'javascript:void 0', onclick: (e) => { teacherBox.classList.remove('hide'); e.target.closest('p').remove(); f.teacherCode.focus(); } }, '👩‍🏫 I am a teacher')) : null,
+    !isSignup ? h('p', { class: 'center' }, h('a', { href: '#/signup/teacher' }, '👩‍🏫 Teacher? Create a teacher account')) : null);
   clear(app).append(h('div', { class: 'auth-page' },
     h('div', { class: 'auth-hero' },
       h('div', { class: 'hero-owl' }, '🦉'), h('h1', {}, 'English ', h('b', {}, 'Mastery')),
       h('p', {}, 'Learn to understand, think, speak, read and write in English – one fun step at a time.'),
       h('div', { class: 'hero-worlds' }, WORLDS.map((w) => h('span', { title: w.name }, w.e)))),
-    h('div', { class: 'auth-card pop' }, h('h2', {}, isSignup ? 'Join the class ✨' : 'Welcome back! 👋'), form)));
+    h('div', { class: 'auth-card pop' }, h('h2', {}, isSignup ? (asTeacher ? 'Create a teacher account 👩‍🏫' : 'Join the class ✨') : 'Welcome back! 👋'), form)));
   (isSignup ? f.name : f.username).focus();
 }
 
@@ -431,7 +432,7 @@ function passwordView() {
 // ---------- router ----------
 async function route() {
   const [, view = '', arg = '', arg2] = location.hash.replace(/^#\/?/, '#/').split('/');
-  if (!store.user) return authView(view === 'signup' ? 'signup' : 'login');
+  if (!store.user) return authView(view === 'signup' ? 'signup' : 'login', arg === 'teacher');
   if (!store.progress) await loadMe();
   const isTeacher = store.user.role === 'teacher';
   switch (view) {
