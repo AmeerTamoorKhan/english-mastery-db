@@ -19,6 +19,11 @@ export default {
     }
     return env.ASSETS.fetch(request);
   },
+  // Weekly parent reports (only when WEEKLY_SMS = "sv" or "en" and 46elks is configured)
+  async scheduled(event, env, ctx) {
+    if (!smsConfigured(env) || !['sv', 'en'].includes(env.WEEKLY_SMS)) return;
+    ctx.waitUntil(sendAllReports(env, env.WEEKLY_SMS, null));
+  },
 };
 
 class HttpError extends Error {
@@ -120,7 +125,7 @@ async function handleApi(request, env, url) {
   }
 
   if (path === '/api/config' && method === 'GET') {
-    return json({ classCodeRequired: !!env.CLASS_CODE, teacherSignupEnabled: !!env.TEACHER_CODE });
+    return json({ classCodeRequired: !!env.CLASS_CODE, teacherSignupEnabled: !!env.TEACHER_CODE, smsEnabled: smsConfigured(env), weeklySms: smsConfigured(env) ? env.WEEKLY_SMS || null : null });
   }
   if (path === '/api/signup' && method === 'POST') return signup(request, env, url);
   if (path === '/api/login' && method === 'POST') return login(request, env, url);
@@ -145,6 +150,18 @@ async function handleApi(request, env, url) {
   if (m && method === 'DELETE') return teacherDelete(request, env, +m[1]);
   m = path.match(/^\/api\/teacher\/student\/(\d+)\/password$/);
   if (m && method === 'POST') return teacherResetPassword(request, env, +m[1]);
+  m = path.match(/^\/api\/teacher\/student\/(\d+)\/parent$/);
+  if (m && method === 'POST') return teacherSetParent(request, env, +m[1]);
+  m = path.match(/^\/api\/teacher\/student\/(\d+)\/report$/);
+  if (m && method === 'GET') { await requireTeacher(request, env); const s = await getStudent(env, +m[1]); return json({ text: await buildReport(env, s, url.searchParams.get('lang') === 'en' ? 'en' : 'sv'), phone: s.parent_phone }); }
+  m = path.match(/^\/api\/teacher\/student\/(\d+)\/message$/);
+  if (m && method === 'POST') return teacherMessage(request, env, +m[1]);
+  if (path === '/api/teacher/sms-all' && method === 'POST') {
+    const t = await requireTeacher(request, env);
+    if (!smsConfigured(env)) throw new HttpError(400, 'Automatic SMS is not set up (ELKS_USERNAME / ELKS_PASSWORD).');
+    const b = await body(request);
+    return json(await sendAllReports(env, b.lang === 'en' ? 'en' : 'sv', t.id));
+  }
   m = path.match(/^\/api\/teacher\/writing\/(\d+)\/feedback$/);
   if (m && method === 'POST') return teacherFeedback(request, env, +m[1]);
 
@@ -174,14 +191,19 @@ async function signup(request, env, url) {
     if (!safeEqual(classCode.toLowerCase(), env.CLASS_CODE.toLowerCase())) throw new HttpError(403, 'Class code is not correct. Ask your teacher.');
   }
 
+  let parentPhone = null;
+  if (str(b.parentPhone, 40)) {
+    parentPhone = normalizePhone(b.parentPhone);
+    if (!parentPhone) throw new HttpError(400, 'Parent phone number looks wrong. Example: 070-123 45 67');
+  }
   const exists = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
   if (exists) throw new HttpError(409, 'That username is taken. Try another one!');
 
   const salt = randomHex(16);
   const hash = await hashPassword(password, salt);
   const res = await env.DB.prepare(
-    'INSERT INTO users (name, username, pass_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(name, username, hash, salt, role, Date.now()).run();
+    'INSERT INTO users (name, username, pass_hash, salt, role, created_at, parent_phone) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(name, username, hash, salt, role, Date.now(), role === 'student' ? parentPhone : null).run();
   const id = res.meta.last_row_id;
   const cookie = await createSession(env, url, id);
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
@@ -357,7 +379,7 @@ async function saveWriting(request, env) {
 async function teacherOverview(request, env) {
   await requireTeacher(request, env);
   const [students, lessons, concepts, mistakes, writings, week] = await env.DB.batch([
-    env.DB.prepare("SELECT id, name, username, xp, streak, last_active_day, created_at, last_seen FROM users WHERE role = 'student' ORDER BY name COLLATE NOCASE"),
+    env.DB.prepare("SELECT id, name, username, xp, streak, last_active_day, created_at, last_seen, parent_phone FROM users WHERE role = 'student' ORDER BY name COLLATE NOCASE"),
     env.DB.prepare("SELECT lp.user_id, COUNT(*) AS done, AVG(lp.best_score) AS avg, SUM(lp.stars) AS stars FROM lesson_progress lp GROUP BY lp.user_id"),
     env.DB.prepare('SELECT user_id, concept, ema, total FROM concept_stats'),
     env.DB.prepare('SELECT user_id, COUNT(*) AS open FROM mistakes WHERE resolved = 0 GROUP BY user_id'),
@@ -385,7 +407,7 @@ async function teacherOverview(request, env) {
 }
 
 async function getStudent(env, id) {
-  const s = await env.DB.prepare("SELECT id, name, username, role, xp, streak, last_active_day, created_at, last_seen FROM users WHERE id = ? AND role = 'student'").bind(id).first();
+  const s = await env.DB.prepare("SELECT id, name, username, role, xp, streak, last_active_day, created_at, last_seen, parent_phone FROM users WHERE id = ? AND role = 'student'").bind(id).first();
   if (!s) throw new HttpError(404, 'Student not found.');
   return s;
 }
@@ -395,7 +417,8 @@ async function teacherStudent(request, env, id) {
   const s = await getStudent(env, id);
   const progress = await loadProgress(env, id);
   const attempts = await env.DB.prepare('SELECT lesson_id, activity, score, total, created_at FROM attempts WHERE user_id = ? ORDER BY created_at DESC LIMIT 200').bind(id).all();
-  return json({ student: s, progress, attempts: attempts.results });
+  const messages = await env.DB.prepare('SELECT id, phone, body, channel, status, error, created_at FROM messages WHERE user_id = ? ORDER BY created_at DESC LIMIT 30').bind(id).all();
+  return json({ student: s, progress, attempts: attempts.results, messages: messages.results });
 }
 
 async function teacherResetPassword(request, env, id) {
@@ -415,7 +438,7 @@ async function teacherResetPassword(request, env, id) {
 async function teacherDelete(request, env, id) {
   await requireTeacher(request, env);
   await getStudent(env, id);
-  await env.DB.batch(['sessions', 'attempts', 'lesson_progress', 'concept_stats', 'mistakes', 'cards', 'writings']
+  await env.DB.batch(['sessions', 'messages', 'attempts', 'lesson_progress', 'concept_stats', 'mistakes', 'cards', 'writings']
     .map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(id))
     .concat([env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id)]));
   return json({ ok: true });
@@ -428,4 +451,116 @@ async function teacherFeedback(request, env, id) {
   const res = await env.DB.prepare('UPDATE writings SET feedback = ? WHERE id = ?').bind(fb || null, id).run();
   if (!res.meta.changes) throw new HttpError(404, 'Writing not found.');
   return json({ ok: true });
+}
+
+// ---------- parent contact & reports ----------
+// Accepts Swedish formats (070-123 45 67, 0701234567, +46 70 123 45 67, 0046…) and other +country numbers.
+export function normalizePhone(raw) {
+  let p = String(raw || '').replace(/[\s\-().\/]/g, '');
+  if (p.startsWith('00')) p = '+' + p.slice(2);
+  if (/^0\d{6,12}$/.test(p)) p = '+46' + p.slice(1);
+  if (/^46\d{7,12}$/.test(p)) p = '+' + p;
+  if (p.startsWith('+460')) p = '+46' + p.slice(4);
+  return /^\+[1-9]\d{7,14}$/.test(p) ? p : null;
+}
+
+const smsConfigured = (env) => !!(env.ELKS_USERNAME && env.ELKS_PASSWORD);
+
+const CONCEPT_NAMES = {
+  en: { pos: 'parts of speech', noun: 'nouns', 'noun-proper': 'capital letters', 'noun-plural': 'plurals', pronoun: 'pronouns', verb: 'verbs', 'verb-be': 'am/is/are', 'verb-forms': 'verb forms', adjective: 'adjectives', article: 'a/an/the', adverb: 'adverbs', preposition: 'prepositions', conjunction: 'conjunctions', 'present-simple': 'present simple', 'past-simple': 'past simple', 'past-continuous': 'past continuous', sentence: 'building sentences', punctuation: 'punctuation', spelling: 'spelling', vocabulary: 'vocabulary', comprehension: 'reading', listening: 'listening', speaking: 'speaking', conversation: 'conversation', expressions: 'expressions', writing: 'writing' },
+  sv: { pos: 'ordklasser', noun: 'substantiv', 'noun-proper': 'stor bokstav', 'noun-plural': 'plural', pronoun: 'pronomen', verb: 'verb', 'verb-be': 'am/is/are', 'verb-forms': 'verbformer', adjective: 'adjektiv', article: 'a/an/the', adverb: 'adverb', preposition: 'prepositioner', conjunction: 'konjunktioner', 'present-simple': 'presens', 'past-simple': 'preteritum', 'past-continuous': 'pågående dåtid', sentence: 'meningsbyggnad', punctuation: 'skiljetecken', spelling: 'stavning', vocabulary: 'ordförråd', comprehension: 'läsförståelse', listening: 'hörförståelse', speaking: 'tal', conversation: 'samtal', expressions: 'uttryck', writing: 'skrivande' },
+};
+const TOTAL_LESSONS = 14;
+
+export async function buildReport(env, s, lang = 'sv') {
+  const since = Date.now() - 7 * DAY;
+  const [week, done, doneWeek, concepts] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(score),0) AS s, COALESCE(SUM(total),0) AS t FROM attempts WHERE user_id = ? AND created_at > ?').bind(s.id, since),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM lesson_progress WHERE user_id = ?').bind(s.id),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM lesson_progress WHERE user_id = ? AND completed_at > ?').bind(s.id, since),
+    env.DB.prepare('SELECT concept, ema, total FROM concept_stats WHERE user_id = ? AND total >= 3 ORDER BY ema DESC').bind(s.id),
+  ]);
+  const w = week.results[0], total = done.results[0].n, newL = doneWeek.results[0].n;
+  const acc = w.t ? Math.round((w.s / w.t) * 100) : null;
+  const C = concepts.results, names = CONCEPT_NAMES[lang];
+  const strong = C.filter((c) => c.ema >= 0.8).slice(0, 2).map((c) => names[c.concept] || c.concept);
+  const weak = C.filter((c) => c.ema < 0.6).slice(-2).reverse().map((c) => names[c.concept] || c.concept);
+  const first = s.name.split(' ')[0];
+  if (lang === 'en') {
+    const lines = [`English Mastery - weekly report for ${s.name}`];
+    if (!w.t) lines.push(`${first} did not practise this week. 10 minutes a day makes a big difference!`);
+    else lines.push(`This week: ${w.t} questions answered, ${acc}% correct${newL ? `, ${newL} new lesson${newL > 1 ? 's' : ''} finished` : ''}.`);
+    lines.push(`Lessons completed: ${total}/${TOTAL_LESSONS}. Day streak: ${s.streak || 0}.`);
+    if (strong.length) lines.push(`Doing well: ${strong.join(', ')}.`);
+    if (weak.length) lines.push(`Needs practice: ${weak.join(', ')}.`);
+    lines.push('Thank you for your support!');
+    return lines.join('\n');
+  }
+  const lines = [`English Mastery - veckorapport för ${s.name}`];
+  if (!w.t) lines.push(`${first} har inte övat denna vecka. 10 minuter om dagen gör stor skillnad!`);
+  else lines.push(`Denna vecka: ${w.t} frågor besvarade, ${acc}% rätt${newL ? `, ${newL} ny${newL > 1 ? 'a' : ''} lektion${newL > 1 ? 'er' : ''} klar${newL > 1 ? 'a' : ''}` : ''}.`);
+  lines.push(`Klara lektioner: ${total}/${TOTAL_LESSONS}. Dagar i rad: ${s.streak || 0}.`);
+  if (strong.length) lines.push(`Går bra: ${strong.join(', ')}.`);
+  if (weak.length) lines.push(`Behöver öva: ${weak.join(', ')}.`);
+  lines.push('Tack för ert stöd!');
+  return lines.join('\n');
+}
+
+async function sendSms(env, to, message) {
+  const res = await fetch('https://api.46elks.com/a1/sms', {
+    method: 'POST',
+    headers: { authorization: 'Basic ' + btoa(`${env.ELKS_USERNAME}:${env.ELKS_PASSWORD}`), 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ from: (env.SMS_FROM || 'EngMastery').replace(/[^A-Za-z0-9]/g, '').slice(0, 11) || 'EngMastery', to, message }),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.slice(0, 200) || `SMS failed (${res.status})`);
+  return text;
+}
+
+async function logMessage(env, userId, phone, text, channel, status, error, by) {
+  await env.DB.prepare('INSERT INTO messages (user_id, phone, body, channel, status, error, sent_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(userId, phone, text, channel, status, error, by, Date.now()).run();
+}
+
+async function teacherSetParent(request, env, id) {
+  await requireTeacher(request, env);
+  await getStudent(env, id);
+  const b = await body(request);
+  const raw = str(b.phone, 40);
+  const phone = raw ? normalizePhone(raw) : null;
+  if (raw && !phone) throw new HttpError(400, 'Phone number looks wrong. Example: 070-123 45 67 or +46 70 123 45 67');
+  await env.DB.prepare('UPDATE users SET parent_phone = ? WHERE id = ?').bind(phone, id).run();
+  return json({ ok: true, phone });
+}
+
+// channel "sms" = send through 46elks; "whatsapp"/"sms-app" = teacher sent it from their own phone (logged only)
+async function teacherMessage(request, env, id) {
+  const t = await requireTeacher(request, env);
+  const s = await getStudent(env, id);
+  const b = await body(request);
+  const text = str(b.text, 1000);
+  const channel = ['sms', 'whatsapp', 'sms-app'].includes(b.channel) ? b.channel : 'sms';
+  if (!s.parent_phone) throw new HttpError(400, 'Add the parent phone number first.');
+  if (!text) throw new HttpError(400, 'Message is empty.');
+  if (channel !== 'sms') { await logMessage(env, id, s.parent_phone, text, channel, 'opened', null, t.id); return json({ ok: true }); }
+  if (!smsConfigured(env)) throw new HttpError(400, 'Automatic SMS is not set up. Use WhatsApp or SMS from your phone instead.');
+  try {
+    await sendSms(env, s.parent_phone, text);
+    await logMessage(env, id, s.parent_phone, text, 'sms', 'sent', null, t.id);
+    return json({ ok: true });
+  } catch (e) {
+    await logMessage(env, id, s.parent_phone, text, 'sms', 'failed', String(e.message).slice(0, 300), t.id);
+    throw new HttpError(502, 'SMS could not be sent: ' + e.message);
+  }
+}
+
+async function sendAllReports(env, lang, by) {
+  const students = await env.DB.prepare("SELECT id, name, streak, parent_phone FROM users WHERE role = 'student' AND parent_phone IS NOT NULL").all();
+  let sent = 0, failed = 0;
+  for (const s of students.results) {
+    const text = await buildReport(env, s, lang);
+    try { await sendSms(env, s.parent_phone, text); await logMessage(env, s.id, s.parent_phone, text, 'sms', 'sent', null, by); sent++; }
+    catch (e) { await logMessage(env, s.id, s.parent_phone, text, 'sms', 'failed', String(e.message).slice(0, 300), by); failed++; }
+  }
+  return { ok: true, sent, failed, total: students.results.length };
 }

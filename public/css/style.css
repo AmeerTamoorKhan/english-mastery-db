@@ -363,3 +363,10 @@ a.concept-row:hover { background: #f6f8ff; border-radius: 10px; }
 }
 
 .teacher-box { background: #f2f6ff; border-radius: var(--r-sm); padding: .8rem 1rem .2rem; margin-bottom: .8rem; }
+
+.phone-row { display: flex; gap: .6rem; } .phone-row .input { flex: 1; max-width: 320px; }
+.report-text { font-family: inherit; margin: .5rem 0 .2rem; }
+.btn-wa { background: #25d366; color: #fff; box-shadow: 0 4px 0 #1aa34f; }
+.msg-history { margin-top: .8rem; } .msg-history summary { cursor: pointer; font-weight: 700; }
+.msg { border-left: 3px solid var(--line); padding: .3rem .7rem; margin: .5rem 0; } .msg-body { white-space: pre-wrap; font-size: .92rem; }
+select.input { max-width: 240px; }

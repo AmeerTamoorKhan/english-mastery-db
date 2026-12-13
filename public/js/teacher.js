@@ -28,7 +28,7 @@ export async function teacherOverview(root, { go }) {
   const tbody = h('tbody');
   const cols = [
     ['name', 'Student'], ['lessonsDone', 'Lessons'], ['avgScore', 'Avg quiz'], ['stars', 'Stars'], ['xp', 'XP'], ['streak', 'Streak'],
-    ['weekAccuracy', '7-day accuracy'], ['openMistakes', 'Open mistakes'], ['unreviewed', 'New writing'], ['last_seen', 'Last active'],
+    ['weekAccuracy', '7-day accuracy'], ['openMistakes', 'Open mistakes'], ['unreviewed', 'New writing'], ['last_seen', 'Last active'], ['parent_phone', 'Parent'],
   ];
   const weakest = (s) => Object.entries(s.concepts).filter(([, v]) => v.total >= 2 && v.ema < 0.6).sort((a, b) => a[1].ema - b[1].ema).slice(0, 2).map(([c]) => CONCEPTS[c]?.label || c);
   const renderRows = () => {
@@ -38,7 +38,7 @@ export async function teacherOverview(root, { go }) {
       h('td', {}, h('b', {}, s.name), h('div', { class: 'muted small' }, '@' + s.username), weakest(s).length ? h('div', { class: 'small warn-txt' }, '⚠ ', weakest(s).join(', ')) : null),
       h('td', {}, `${s.lessonsDone}/${LESSONS.length}`), h('td', {}, s.avgScore != null ? s.avgScore + '%' : '—'), h('td', {}, s.stars), h('td', {}, s.xp), h('td', {}, s.streak ? '🔥 ' + s.streak : '—'),
       h('td', {}, s.weekAccuracy != null ? `${s.weekAccuracy}% (${s.weekActivities})` : '—'), h('td', {}, s.openMistakes || '—'), h('td', {}, s.unreviewed ? h('span', { class: 'pill pill-go' }, s.unreviewed) : '—'),
-      h('td', {}, fmtAgo(s.last_seen)))));
+      h('td', {}, fmtAgo(s.last_seen)), h('td', { title: s.parent_phone || 'No parent phone' }, s.parent_phone ? '📱' : h('span', { class: 'muted' }, '—')))));
     if (!rows.length) tbody.append(h('tr', {}, h('td', { colspan: cols.length, class: 'empty' }, S.length ? 'No match.' : 'No students yet. Share the website link – students sign up with name, username and password.')));
   };
   const thead = h('thead', {}, h('tr', {}, cols.map(([k, label]) => h('th', { class: 'sortable', onclick: () => { asc = sortKey === k ? !asc : k === 'name'; sortKey = k; renderRows(); } }, label))));
@@ -53,7 +53,8 @@ export async function teacherOverview(root, { go }) {
   };
 
   clear(root).append(
-    h('div', { class: 'row-between' }, h('h1', {}, '👩‍🏫 Teacher dashboard'), h('div', { class: 'q-actions' }, h('button', { class: 'btn btn-ghost', onclick: () => teacherOverview(clear(root), { go }) }, '↻ Refresh'), h('button', { class: 'btn btn-ghost', onclick: exportCsv }, '⬇ Export CSV'))),
+    h('div', { class: 'row-between' }, h('h1', {}, '👩‍🏫 Teacher dashboard'), h('div', { class: 'q-actions' }, h('button', { class: 'btn btn-ghost', onclick: () => teacherOverview(clear(root), { go }) }, '↻ Refresh'), h('button', { class: 'btn btn-ghost', onclick: exportCsv }, '⬇ Export CSV'),
+      store.config.smsEnabled ? h('button', { class: 'btn btn-primary', onclick: () => smsAll(S) }, '📱 Text all parents') : null)),
     h('div', { class: 'hello-stats wide' },
       h('div', { class: 'stat' }, h('b', {}, S.length), h('small', {}, 'students')),
       h('div', { class: 'stat' }, h('b', {}, active), h('small', {}, 'active this week')),
@@ -76,7 +77,7 @@ export async function teacherStudent(root, id, { go }) {
   root.append(h('p', { class: 'muted' }, 'Loading…'));
   let d;
   try { d = await api(`/api/teacher/student/${id}`); } catch (e) { clear(root).append(h('p', { class: 'form-error' }, e.message)); return; }
-  const { student: s, progress: p, attempts } = d;
+  const { student: s, progress: p, attempts, messages = [] } = d;
   const lessonsDone = Object.keys(p.lessons).length;
   const total = attempts.reduce((a, x) => a + x.total, 0), right = attempts.reduce((a, x) => a + x.score, 0);
 
@@ -112,6 +113,7 @@ export async function teacherStudent(root, id, { go }) {
       h('div', { class: 'stat' }, h('b', {}, '⭐ ', s.xp), h('small', {}, 'XP')),
       h('div', { class: 'stat' }, h('b', {}, '🔥 ', s.streak), h('small', {}, 'streak')),
       h('div', { class: 'stat' }, h('b', {}, p.mistakes.length), h('small', {}, 'open mistakes'))),
+    parentPanel(s, messages, () => teacherStudent(clear(root), id, { go })),
     h('div', { class: 'teacher-grid even' },
       h('div', { class: 'panel' }, h('h3', {}, '📊 Knowledge profile'),
         conceptRows.length ? conceptRows.map(([c, meta, m]) => h('div', { class: 'concept-row' }, h('span', {}, meta.label, m.mastered ? ' 🏅' : ''), bar(m.pct, m.pct >= 80 ? 'good' : m.pct >= 55 ? 'mid' : 'low'), h('span', { class: 'muted small' }, `${m.pct}% · ${m.total} answers`)))
@@ -138,4 +140,66 @@ export async function teacherStudent(root, id, { go }) {
         return h('div', { class: 'writing-item' }, h('div', { class: 'muted small' }, fmtDate(w.created_at), ' · ', w.word_count, ' words', w.prompt ? ' · ' + w.prompt : ''), h('blockquote', {}, w.body),
           h('div', { class: 'feedback-row' }, ta, h('button', { class: 'btn btn-primary btn-sm', onclick: async () => { try { await api(`/api/teacher/writing/${w.id}/feedback`, { method: 'POST', body: { feedback: ta.value } }); toast('Feedback saved ✓', 'ok'); } catch (e) { toast(e.message, 'error'); } } }, 'Save feedback')));
       }) : h('p', { class: 'muted' }, 'No writing yet.')));
+}
+
+// ---------- parent messages ----------
+const waNumber = (p) => p.replace(/[^\d]/g, '');
+
+function parentPanel(s, messages, reload) {
+  let lang = localStorage.getItem('em_report_lang') || 'sv';
+  const phone = h('input', { class: 'input', type: 'tel', placeholder: 'e.g. 070-123 45 67', value: s.parent_phone || '' });
+  const ta = h('textarea', { class: 'input report-text', rows: 7 }, '');
+  const count = h('small', { class: 'muted' });
+  const upd = () => { const n = ta.value.length; count.textContent = `${n} characters · ${Math.max(1, Math.ceil(n / 153))} SMS`; };
+  ta.addEventListener('input', upd);
+  const loadReport = async () => {
+    ta.value = 'Loading…';
+    try { const r = await api(`/api/teacher/student/${s.id}/report?lang=${lang}`); ta.value = r.text; } catch (e) { ta.value = ''; toast(e.message, 'error'); }
+    upd();
+  };
+  const langBtns = h('div', { class: 'tabs' }, [['sv', '🇸🇪 Svenska'], ['en', '🇬🇧 English']].map(([k, label]) => h('button', { class: 'tab' + (k === lang ? ' active' : ''), onclick: () => { lang = k; localStorage.setItem('em_report_lang', k); langBtns.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.textContent === label)); loadReport(); } }, label)));
+  const savePhone = async () => {
+    try { const r = await api(`/api/teacher/student/${s.id}/parent`, { method: 'POST', body: { phone: phone.value } }); s.parent_phone = r.phone; phone.value = r.phone || ''; toast(r.phone ? 'Saved: ' + r.phone : 'Phone removed', 'ok'); reload(); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  const log = (channel) => api(`/api/teacher/student/${s.id}/message`, { method: 'POST', body: { text: ta.value, channel } }).catch(() => {});
+  const need = () => { if (!s.parent_phone) { toast('Save the parent phone number first', 'warn'); phone.focus(); return false; } if (!ta.value.trim()) return false; return true; };
+  const viaWhatsApp = () => { if (!need()) return; window.open(`https://wa.me/${waNumber(s.parent_phone)}?text=${encodeURIComponent(ta.value)}`, '_blank'); log('whatsapp'); };
+  const viaSmsApp = () => { if (!need()) return; location.href = `sms:${s.parent_phone}?&body=${encodeURIComponent(ta.value)}`; log('sms-app'); };
+  const viaElks = async (btn) => {
+    if (!need()) return;
+    btn.disabled = true;
+    try { await api(`/api/teacher/student/${s.id}/message`, { method: 'POST', body: { text: ta.value, channel: 'sms' } }); toast('SMS sent ✓', 'ok'); reload(); }
+    catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+  };
+  loadReport();
+  const chName = { sms: '📨 SMS (automatic)', whatsapp: '💬 WhatsApp', 'sms-app': '📱 SMS from phone' };
+  return h('div', { class: 'panel parent-panel' },
+    h('h3', {}, '👪 Message parent'),
+    h('div', { class: 'phone-row' }, phone, h('button', { class: 'btn btn-ghost', onclick: savePhone }, 'Save number')),
+    h('p', { class: 'muted small' }, 'Swedish numbers are converted automatically (070… → +4670…). Other countries: start with +.'),
+    h('div', { class: 'row-between' }, h('b', {}, 'Progress report'), langBtns),
+    ta, count,
+    h('div', { class: 'q-actions' },
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: loadReport }, '↻ Rebuild report'),
+      h('button', { class: 'btn btn-wa', onclick: viaWhatsApp }, '💬 WhatsApp'),
+      h('button', { class: 'btn btn-ghost', onclick: viaSmsApp }, '📱 SMS from my phone'),
+      store.config.smsEnabled ? h('button', { class: 'btn btn-primary', onclick: (e) => viaElks(e.currentTarget) }, '📨 Send SMS now') : null),
+    !store.config.smsEnabled ? h('p', { class: 'muted small' }, 'Tip: connect a 46elks account to send SMS automatically and weekly – see README.') : store.config.weeklySms ? h('p', { class: 'muted small' }, 'Weekly reports are sent automatically every Friday.') : null,
+    messages.length ? h('details', { class: 'msg-history' }, h('summary', {}, `Sent messages (${messages.length})`),
+      messages.map((m) => h('div', { class: 'msg' }, h('div', { class: 'muted small' }, fmtDate(m.created_at), ' · ', chName[m.channel] || m.channel, ' · ', m.status === 'failed' ? h('span', { class: 'bad-txt' }, 'failed: ' + (m.error || '')) : m.status), h('div', { class: 'msg-body' }, m.body)))) : null);
+}
+
+async function smsAll(S) {
+  const withPhone = S.filter((s) => s.parent_phone).length;
+  if (!withPhone) return toast('No parent numbers saved yet', 'warn');
+  let lang = localStorage.getItem('em_report_lang') || 'sv';
+  const sel = h('select', { class: 'input', onchange: (e) => (lang = e.target.value) }, h('option', { value: 'sv', selected: lang === 'sv' }, 'Svenska'), h('option', { value: 'en', selected: lang === 'en' }, 'English'));
+  const close = modal(h('div', {}, h('h3', {}, '📱 Text all parents'),
+    h('p', {}, `Send each parent a personal progress report by SMS (${withPhone} of ${S.length} students have a number).`), sel,
+    h('div', { class: 'q-actions' }, h('button', { class: 'btn btn-ghost', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn btn-primary', onclick: async (e) => {
+      e.currentTarget.disabled = true; e.currentTarget.textContent = 'Sending…';
+      try { const r = await api('/api/teacher/sms-all', { method: 'POST', body: { lang } }); toast(`Sent ${r.sent}${r.failed ? `, failed ${r.failed}` : ''}`, r.failed ? 'warn' : 'ok'); close(); }
+      catch (err) { toast(err.message, 'error'); close(); }
+    } }, `Send ${withPhone} SMS`))));
 }

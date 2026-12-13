@@ -79,13 +79,14 @@ function authView(mode, asTeacher = false) {
     password: h('input', { class: 'input', name: 'password', type: 'password', placeholder: 'At least 4 characters', autocomplete: isSignup ? 'new-password' : 'current-password' }),
     classCode: h('input', { class: 'input', name: 'classCode', placeholder: 'From your teacher' }),
     teacherCode: h('input', { class: 'input', name: 'teacherCode', type: 'password', placeholder: 'Only for teachers' }),
+    parentPhone: h('input', { class: 'input', name: 'parentPhone', type: 'tel', placeholder: 'e.g. 070-123 45 67', autocomplete: 'tel', maxlength: 25 }),
   };
   const teacherBox = h('div', { class: asTeacher ? 'teacher-box' : 'hide' }, h('label', {}, '👩‍🏫 Teacher code', f.teacherCode), h('p', { class: 'muted small' }, 'This is the TEACHER_CODE secret you set in Cloudflare.'));
   const btn = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, isSignup ? 'Create my account 🚀' : 'Log in ➜');
   const form = h('form', { class: 'auth-form', onsubmit: async (e) => {
     e.preventDefault(); err.textContent = ''; btn.disabled = true;
     const body = { username: f.username.value.trim().toLowerCase(), password: f.password.value };
-    if (isSignup) Object.assign(body, { name: f.name.value.trim(), classCode: f.classCode.value.trim(), teacherCode: f.teacherCode.value.trim() || undefined });
+    if (isSignup) Object.assign(body, { name: f.name.value.trim(), classCode: f.classCode.value.trim(), teacherCode: f.teacherCode.value.trim() || undefined, parentPhone: f.teacherCode.value.trim() ? undefined : f.parentPhone.value.trim() || undefined });
     try {
       await api(isSignup ? '/api/signup' : '/api/login', { method: 'POST', body });
       await loadMe(); flushQueue();
@@ -97,10 +98,11 @@ function authView(mode, asTeacher = false) {
     h('label', {}, 'Username', f.username),
     h('label', {}, 'Password', f.password),
     isSignup && store.config.classCodeRequired ? h('label', {}, 'Class code', f.classCode) : null,
+    isSignup && !asTeacher ? h('label', { class: 'parent-field' }, 'Parent\'s phone ', h('span', { class: 'muted small' }, '(optional – for progress messages)'), f.parentPhone) : null,
     isSignup ? teacherBox : null,
     err, btn,
     h('p', { class: 'center' }, isSignup ? h('span', {}, 'Already have an account? ', h('a', { href: '#/login' }, 'Log in')) : h('span', {}, 'New here? ', h('a', { href: '#/signup' }, 'Create an account'))),
-    isSignup && !asTeacher ? h('p', { class: 'center' }, h('a', { href: 'javascript:void 0', onclick: (e) => { teacherBox.classList.remove('hide'); e.target.closest('p').remove(); f.teacherCode.focus(); } }, '👩‍🏫 I am a teacher')) : null,
+    isSignup && !asTeacher ? h('p', { class: 'center' }, h('a', { href: 'javascript:void 0', onclick: (e) => { teacherBox.classList.remove('hide'); form.querySelector('.parent-field')?.remove(); e.target.closest('p').remove(); f.teacherCode.focus(); } }, '👩‍🏫 I am a teacher')) : null,
     !isSignup ? h('p', { class: 'center' }, h('a', { href: '#/signup/teacher' }, '👩‍🏫 Teacher? Create a teacher account')) : null);
   clear(app).append(h('div', { class: 'auth-page' },
     h('div', { class: 'auth-hero' },

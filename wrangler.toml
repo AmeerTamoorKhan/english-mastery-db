@@ -14,6 +14,14 @@ database_name = "english-mastery-db"
 database_id = "ca21e888-c1eb-45f8-a6ba-ed3df3b66e8e"
 migrations_dir = "migrations"
 
+# Weekly parent SMS: Fridays 16:00 UTC (17:00 Swedish winter time). Does nothing unless
+# ELKS_USERNAME + ELKS_PASSWORD secrets are set AND the variable WEEKLY_SMS is "sv" or "en".
+[triggers]
+crons = ["0 16 * * 5"]
+
 # Optional plain-text vars (secrets are set with `npx wrangler secret put`):
 # TEACHER_CODE  -> secret code that turns a sign-up into a teacher account (required for teachers)
 # CLASS_CODE    -> if set, students must type this code to sign up
+# ELKS_USERNAME / ELKS_PASSWORD -> 46elks.se API credentials for automatic SMS (optional)
+# SMS_FROM      -> sender name shown on the parent's phone, max 11 letters/digits (default EngMastery)
+# WEEKLY_SMS    -> "sv" or "en" to send a weekly report to every parent automatically
